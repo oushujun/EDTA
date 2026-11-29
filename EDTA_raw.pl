@@ -306,9 +306,9 @@ if ($RMlib ne 'null'){
 		}
 	}
 
-# check if duplicated sequences found
-my $raw_id = `grep -a \\> $genome|wc -l`;
-my $old_id = `grep -a \\> $genome|sort -u|wc -l`;
+# check if duplicated sequences found. The counts are cached next to the genome,
+# so a resumed run reads two numbers instead of rescanning tens of gigabytes.
+my ($raw_id, $old_id) = id_stats($genome);
 if ($raw_id > $old_id){
 	chomp ($date = `date`);
 	die "$date\tERROR: Identical sequence IDs found in the provided genome! Please resolve this issue and try again.\n";
@@ -334,7 +334,7 @@ if (-s "$genome.mod"){
 		print "\tSequence IDs are short enough, no encoding needed.\n\n";
 		}
 	# Verify unique ID count
-	my $new_id = `grep -a \\> $genome|sort -u|wc -l`;
+	my $new_id = (id_stats($genome))[1];
 	chomp $new_id;
 	chomp $old_id;
 	if ($old_id != $new_id){
@@ -359,6 +359,19 @@ sub run_cleanup_misclas {
 	my ($fa, $module) = @_;
 	`perl $cleanup_misclas $fa.rexdb.cls.tsv`;
 	die "ERROR: cleanup_misclas.pl failed on $genome.EDTA.raw/$module/$fa.rexdb.cls.tsv, see the message above.\n\n" if $? != 0;
+	}
+
+# Records and distinct IDs of a FASTA file (see bin/fasta_id_stats.pl). The answer
+# is cached next to the file and reused while its size and modification time do
+# not change, so a resumed run does not rescan a genome that is written as one
+# line per chromosome. Delete $fasta.idstats to force a recount.
+sub id_stats {
+	my ($fasta) = @_;
+	my $stats = `"$^X" $script_path/bin/fasta_id_stats.pl -cache "$fasta.idstats" "$fasta"`;
+	die "ERROR: failed to count the sequences in $fasta\n" if $? != 0;
+	my ($records, $unique) = split /\t/, $stats;
+	die "ERROR: unexpected output from fasta_id_stats.pl on $fasta: $stats\n" unless defined $unique;
+	return ($records + 0, $unique + 0);
 	}
 
 # Make working directories

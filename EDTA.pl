@@ -369,9 +369,9 @@ my $genome_file = basename($genome);
 `ln -s $genome $genome_file` unless -e $genome_file;
 $genome = $genome_file;
 
-# check if duplicated sequences found
-my $raw_id = `grep -a \\> $genome|wc -l`;
-my $old_id = `grep -a \\> $genome|sort -u|wc -l`;
+# check if duplicated sequences found. The counts are cached next to the genome,
+# so a resumed run reads two numbers instead of rescanning tens of gigabytes.
+my ($raw_id, $old_id) = id_stats($genome);
 if ($raw_id > $old_id){
 	chomp ($date = `date`);
 	die "$date\tERROR: Identical sequence IDs found in the provided genome! Please resolve this issue and try again.\n";
@@ -386,7 +386,7 @@ if (-s "$genome.mod" and $overwrite == 0){
 	$genome = "$genome.mod";
 	if (-s "$genome.seqid.map"){
 		# Verify integrity: seq count in .mod must match lines in mapfile
-		my $mod_count = `grep -ac \\> $genome`;
+		my $mod_count = (id_stats($genome))[0];
 		chomp $mod_count;
 		my $map_count = `wc -l < $genome.seqid.map`;
 		chomp $map_count;
@@ -419,7 +419,7 @@ if (-s "$genome.mod" and $overwrite == 0){
 		print "\tSequence IDs are short enough, no encoding needed.\n\n";
 		}
 	# Verify unique ID count
-	my $new_id = `grep -a \\> $genome|sort -u|wc -l`;
+	my $new_id = (id_stats($genome))[1];
 	chomp $new_id;
 	chomp $old_id;
 	if ($old_id != $new_id){
@@ -826,6 +826,7 @@ if ($anno == 1){
 ##seqid source sequence_ontology start end score strand phase attributes";
 
 	# annotate TEs using RepeatMasker
+	my $decoded = "$genome.out.decoded_ids"; # a decoded .out must not be decoded twice on resume
 	if ($rmout ne ''){
 		print STDERR "$date\tA RepeatMasker result file $rmout is provided! Will use this file without running RepeatMasker.\n\n";
 		if (-e "$genome.out"){
@@ -835,17 +836,28 @@ if ($anno == 1){
 			`mv $genome.out ${genome}_$old_rmout.out`;
 			}
 		`ln -s $rmout $genome.out`;
+		`rm -f $decoded`;
+		} elsif ($overwrite == 0 and (-s "$genome.out" or -s "$genome.mod.out")){
+		# The annotation step is the last long one; keep a finished mask when resuming
+		# so an interrupted run does not scan the whole genome again. --overwrite 1
+		# forces a fresh run, and --rmout replaces the file (see above).
+		my $kept = -s "$genome.out" ? "$genome.out" : "$genome.mod.out";
+		print STDERR "$date\tExisting RepeatMasker result $kept found! Will reuse it (--overwrite 0; use --overwrite 1 to mask again).\n\n";
 		} else {
 		print STDERR "$date\tHomology-based annotation of TEs using $genome.EDTA.TElib.fa from scratch.\n\n";
+		`rm -f $decoded`;
 		`${repeatmasker}RepeatMasker -e ncbi -pa $rm_threads -q -no_is -nolow -div $maxdiv -lib $genome.EDTA.TElib.fa $genome 2>/dev/null`;
 		}
 	die "ERROR: RepeatMasker results not found in $genome.out!\n\n" unless -s "$genome.out" or -s "$genome.mod.out";
 
-	# Decode RepeatMasker output and genome so all downstream processing produces decoded IDs
-	if ($seqid_mapfile ne '' and -s $seqid_mapfile){
+	# Decode RepeatMasker output and genome so all downstream processing produces decoded IDs.
+	# Both are large, and a resumed run finds them finished, so decode once and mark it.
+	if ($seqid_mapfile ne '' and -s $seqid_mapfile and !-e $decoded){
 		`perl $seqid_codec decode_text $genome.out $seqid_mapfile $genome.out.decoded && mv $genome.out.decoded $genome.out`;
+		die "ERROR: failed to decode the sequence IDs in $genome.out\n\n" if $? != 0;
 		# Replace genome symlink with decoded FASTA (downstream scripts read seq IDs from the genome)
 		`rm $genome; perl $seqid_codec decode_fasta ../$genome $seqid_mapfile ./$genome`;
+		`touch $decoded`;
 		}
 
 	# exclude regions from TE annotation and make whole-genome TE annotation
@@ -967,6 +979,19 @@ if ($anno == 1){
 ##########################
 ###### Subroutines #######
 ##########################
+
+# Records and distinct IDs of a FASTA file (see bin/fasta_id_stats.pl). The answer
+# is cached next to the file and reused while its size and modification time do
+# not change, so a resumed run does not rescan a genome that is written as one
+# line per chromosome. Delete $fasta.idstats to force a recount.
+sub id_stats {
+	my ($fasta) = @_;
+	my $stats = `"$^X" $script_path/bin/fasta_id_stats.pl -cache "$fasta.idstats" "$fasta"`;
+	die "ERROR: failed to count the sequences in $fasta\n" if $? != 0;
+	my ($records, $unique) = split /\t/, $stats;
+	die "ERROR: unexpected output from fasta_id_stats.pl on $fasta: $stats\n" unless defined $unique;
+	return ($records + 0, $unique + 0);
+	}
 
 sub copy_file {
 	my ($file, $path) = ($_[0], $_[1]);
